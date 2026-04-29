@@ -997,3 +997,140 @@ async def stripe_webhook(request: Request):
         return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Council (V2) — multi-perspective fan-out + synthesis
+# ---------------------------------------------------------------------------
+
+_council_orch_singleton: Any = None
+
+
+def _get_council_orchestrator() -> Any:
+    """Lazily-initialized council orchestrator shared across requests.
+
+    The orchestrator is process-global because persona definitions and the
+    registry are shared. Per-tenant scoping happens at the ``project``
+    field of each :class:`CouncilQuery` (project = tenant boundary).
+    """
+    global _council_orch_singleton
+    if _council_orch_singleton is None:
+        from saido_agent.council.factory import build_council
+
+        _council_orch_singleton = build_council()
+    return _council_orch_singleton
+
+
+@v1_router.post("/council/ask", tags=["council"])
+async def council_ask(
+    body: dict,
+    tenant_id: str = Depends(get_current_tenant),
+):
+    """Run a council query — multi-perspective fan-out + synthesis.
+
+    Body shape matches :class:`saido_agent.council.CouncilQuery`. Returns
+    the full :class:`CouncilResult` (round1, optional round2 debate, and
+    the structured synthesis).
+    """
+    from saido_agent.council import CouncilQuery
+
+    try:
+        query = CouncilQuery.model_validate(body)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid council query: {exc}")
+
+    orch = _get_council_orchestrator()
+    result = await orch.ask(query)
+    return result.model_dump()
+
+
+# ---------------------------------------------------------------------------
+# Memory (V2 sidecar contract) — REST surface mirrored by the MCP server
+# ---------------------------------------------------------------------------
+
+_memory_backend_singleton: Any = None
+
+
+def _get_memory_backend() -> Any:
+    """Lazily-initialized memory backend, shared across requests.
+
+    Defaults to the embedded backend; switch to the V2 remote backend by
+    setting ``SAIDO_MEMORY_BACKEND=remote`` (only meaningful when the
+    sidecar API is wired in :mod:`saido_agent.mcp.server.sidecar`).
+    """
+    global _memory_backend_singleton
+    if _memory_backend_singleton is None:
+        from saido_agent.mcp.server.sidecar import select_backend
+
+        _memory_backend_singleton = select_backend()
+    return _memory_backend_singleton
+
+
+class MemorySearchRequest(BaseModel):
+    query: str
+    project: str
+    k: int = Field(default=5, ge=1, le=50)
+
+
+class MemoryRecallRequest(BaseModel):
+    topic: str
+    project: str
+    k: int = Field(default=8, ge=1, le=50)
+
+
+class MemoryWriteRequest(BaseModel):
+    content: str
+    project: str
+    title: Optional[str] = None
+    metadata: Optional[dict] = None
+
+
+@v1_router.post("/memory/search", tags=["memory"])
+async def memory_search(
+    body: MemorySearchRequest,
+    tenant_id: str = Depends(get_current_tenant),
+):
+    """Search a project's memory for notes matching the query."""
+    backend = _get_memory_backend()
+    results = await asyncio.to_thread(
+        backend.search, body.query, body.project, body.k
+    )
+    return {"results": [r.model_dump() for r in results]}
+
+
+@v1_router.post("/memory/recall", tags=["memory"])
+async def memory_recall(
+    body: MemoryRecallRequest,
+    tenant_id: str = Depends(get_current_tenant),
+):
+    """Wider-net recall on a topic."""
+    backend = _get_memory_backend()
+    results = await asyncio.to_thread(
+        backend.recall, body.topic, body.project, body.k
+    )
+    return {"results": [r.model_dump() for r in results]}
+
+
+@v1_router.get("/memory/cite", tags=["memory"])
+async def memory_cite(
+    note_id: str = Query(...),
+    project: str = Query(...),
+    tenant_id: str = Depends(get_current_tenant),
+):
+    """Fetch the full content of a specific note for citation."""
+    backend = _get_memory_backend()
+    note = await asyncio.to_thread(backend.cite, note_id, project)
+    return {"note": note.model_dump() if note else None}
+
+
+@v1_router.post("/memory/write", tags=["memory"])
+async def memory_write(
+    body: MemoryWriteRequest,
+    tenant_id: str = Depends(get_current_tenant),
+):
+    """Append a new memory note to a project's corpus."""
+    backend = _get_memory_backend()
+    result = await asyncio.to_thread(
+        backend.write, body.content, body.project, body.title, body.metadata
+    )
+    return result.model_dump()
