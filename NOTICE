@@ -46,4 +46,24 @@ nano-claude-code:
   - All test files (tests/)
   - Deployment infrastructure (Dockerfile, docker-compose, CI/CD, migrations)
 
+================================================================================
+SAIDO LABS V2 ADDITIONS
+================================================================================
+
+The following modules were added in the V2 build (this repository,
+SaidoAgentV2) by Saido Labs LLC and are likewise NOT derived from
+nano-claude-code:
+
+  - Council module (saido_agent/council/) — multi-perspective fan-out,
+    persona registry, embedding/lexical router, async orchestrator with
+    optional debate rounds, structured synthesis with local-default and
+    cloud-opt-in routing, persona seed library, and council REST endpoint
+  - MCP memory server (saido_agent/mcp/server/) — stdio MCP server
+    exposing the knowledge engine to MCP clients; embedded SmartRAG
+    backend with lexical fallback; V2 sidecar stubs for a future remote
+    deployment; memory REST endpoints (search, recall, cite, write)
+  - Council and memory REST surface (additions to saido_agent/api/routes.py)
+  - V2 documentation (docs/ARCHITECTURE.md, docs/COUNCIL.md, docs/MCP_SETUP.md)
+  - Council test suite (tests/test_council.py)
+
 These additions are subject to the Saido Labs dual license terms in LICENSE.
